@@ -21,9 +21,10 @@ class UringMachine
     # Resolves the given hostname.
     #
     # @param hostname [String] hostname
-    # @param type [Symbol] DNS record type
-    # @return [String] IP address
+    # @param type [Symbol] DNS record type (:A or :AAAA)
+    # @return [Array<String>] IP addresses
     def resolve(hostname, type)
+      msg_type(type) # raise on unsupported type, before it reaches the resolver fiber
       @machine.push(@requests, [hostname, type, Fiber.current])
       @machine.yield
     end
@@ -63,9 +64,14 @@ class UringMachine
     #
     # @return [Integer] fd
     def prepare_socket
-      fd = @machine.socket(UM::AF_INET, UM::SOCK_DGRAM, 0, 0)
-      @machine.bind(fd, '0.0.0.0', 0)
-      @machine.connect(fd, @nameservers.sample, 53)
+      nameserver = @nameservers.sample
+      if nameserver.include?(':')
+        fd = @machine.socket(UM::AF_INET6, UM::SOCK_DGRAM, 0, 0)
+      else
+        fd = @machine.socket(UM::AF_INET, UM::SOCK_DGRAM, 0, 0)
+        @machine.bind(fd, '0.0.0.0', 0)
+      end
+      @machine.connect(fd, nameserver, 53)
       fd
     end
 
@@ -86,12 +92,9 @@ class UringMachine
 
       msg = Resolv::DNS::Message.decode buf
       addrs = []
+      record_class = msg_type(type)
       msg.each_answer do |name, ttl, data|
-        # p [name, ttl, data]
-        if data.kind_of?(Resolv::DNS::Resource::IN::A) ||
-          data.kind_of?(Resolv::DNS::Resource::IN::AAAA)
-          addrs << data.address.to_s
-        end
+        addrs << data.address.to_s if data.kind_of?(record_class)
       end
       addrs
     end
@@ -114,8 +117,12 @@ class UringMachine
     # @param type [Symbol] DNS record type
     # @return [Class] message type class
     def msg_type(type)
-      # TODO: add support for other types
-      Resolv::DNS::Resource::IN::A
+      case type
+      when :A     then Resolv::DNS::Resource::IN::A
+      when :AAAA  then Resolv::DNS::Resource::IN::AAAA
+      else
+        raise ArgumentError, "Unsupported DNS record type: #{type.inspect}"
+      end
     end
   end
 end
