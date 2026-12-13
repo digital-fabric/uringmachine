@@ -11,6 +11,14 @@ STDOUT.sync = true
 STDERR.sync = true
 
 module ::Kernel
+  # Returns true if binding to the given port requires privileges we lack.
+  def privileged_port?(port)
+    return false if Process.euid == 0
+
+    start = File.read('/proc/sys/net/ipv4/ip_unprivileged_port_start').to_i rescue 1024
+    port < start
+  end
+
   def debug(**h)
     k, v = h.first
     h.delete(k)
