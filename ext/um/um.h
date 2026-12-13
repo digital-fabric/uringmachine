@@ -78,6 +78,7 @@ enum um_op_kind {
   OP_SETSOCKOPT,
   OP_SHUTDOWN,
   OP_SHUTDOWN_ASYNC,
+  OP_CANCEL_FD_ASYNC,
 
   OP_POLL,
   OP_WAITID,
@@ -408,6 +409,7 @@ VALUE um_getsockopt(struct um *machine, int fd, int level, int opt);
 VALUE um_setsockopt(struct um *machine, int fd, int level, int opt, int value);
 VALUE um_shutdown(struct um *machine, int fd, int how);
 VALUE um_shutdown_async(struct um *machine, int fd, int how);
+VALUE um_cancel_fd_async(struct um *machine, int fd);
 VALUE um_send_fd(struct um *machine, int sock_fd, int fd);
 VALUE um_recv_fd(struct um *machine, int sock_fd);
 

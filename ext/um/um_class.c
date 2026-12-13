@@ -1,5 +1,6 @@
 #include "um.h"
 #include <arpa/inet.h>
+#include <net/if.h>
 #include <ruby/io.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -714,6 +715,26 @@ VALUE UM_shutdown_async(VALUE self, VALUE fd, VALUE how) {
 }
 
 /* call-seq:
+ *   machine.cancel_fd_async(fd) -> fd
+ *
+ * Cancels all pending operations on the given file descriptor. The cancelled
+ * operations complete with `Errno::ECANCELED`, which is raised in the fibers
+ * waiting on them. This method submits the cancellation but does not wait for
+ * it to complete. Unlike `#terminate`, it is safe to use on a fiber whose
+ * operation might already have completed: such a fiber is resumed only once,
+ * with the operation's result.
+ *
+ * - https://man7.org/linux/man-pages/man3/io_uring_prep_cancel_fd.3.html
+ *
+ * @param fd [Integer] file descriptor
+ * @return [Integer] file descriptor
+ */
+VALUE UM_cancel_fd_async(VALUE self, VALUE fd) {
+  struct um *machine = um_get_machine(self);
+  return um_cancel_fd_async(machine, NUM2INT(fd));
+}
+
+/* call-seq:
  *   machine.send_fd(sock_fd, fd) -> fd
  *
  * Sends the given file descriptor over the given socket.
@@ -749,26 +770,69 @@ VALUE UM_recv_fd(VALUE self, VALUE sock_fd) {
 /* call-seq:
  *   machine.connect(fd, host, port) -> 0
  *
- * Connects the given socket to the given host and port.
+ * Connects the given socket to the given host and port. The host must be an
+ * IPv4 or IPv6 address, matching the socket's address family. An IPv6 address
+ * may include a zone index, e.g. "fe80::1%eth0".
  *
  * - https://www.man7.org/linux/man-pages/man2/connect.2.html
  * - https://www.man7.org/linux/man-pages/man3/io_uring_prep_connect.3.html
  *
  * @param fd [Integer] file descriptor
- * @param host [String] hostname or IP address
+ * @param host [String] IPv4 or IPv6 address
  * @param port [Integer] port number
  * @return [0] success
  */
+// Converts an IPv4 or IPv6 address string and a port number to a socket
+// address. An IPv6 address may include a zone index, e.g. "fe80::1%eth0". For
+// compatibility, an invalid address without a colon is treated like an invalid
+// IPv4 address (INADDR_NONE), as inet_addr(3) does.
+static socklen_t um_inet_sockaddr(VALUE host, VALUE port, struct sockaddr_storage *addr) {
+  const char *str = StringValueCStr(host);
+  uint16_t port_n = htons(NUM2INT(port));
+  memset(addr, 0, sizeof(*addr));
+
+  if (!strchr(str, ':')) {
+    struct sockaddr_in *addr4 = (struct sockaddr_in *)addr;
+    addr4->sin_family = AF_INET;
+    addr4->sin_addr.s_addr = inet_addr(str);
+    addr4->sin_port = port_n;
+    return sizeof(*addr4);
+  }
+
+  char buf[INET6_ADDRSTRLEN + IF_NAMESIZE + 1];
+  if (strlen(str) >= sizeof(buf))
+    rb_raise(rb_eArgError, "Invalid IPv6 address: %s", str);
+  strcpy(buf, str);
+
+  char *zone = strchr(buf, '%');
+  if (zone) *zone++ = '\0';
+
+  struct sockaddr_in6 *addr6 = (struct sockaddr_in6 *)addr;
+  if (inet_pton(AF_INET6, buf, &addr6->sin6_addr) != 1)
+    rb_raise(rb_eArgError, "Invalid IPv6 address: %s", str);
+
+  addr6->sin6_family = AF_INET6;
+  addr6->sin6_port = port_n;
+  if (zone) {
+    char *end;
+    unsigned long scope_id = if_nametoindex(zone);
+    if (!scope_id) {
+      scope_id = strtoul(zone, &end, 10);
+      if (*end || !scope_id)
+        rb_raise(rb_eArgError, "Invalid IPv6 zone index: %s", str);
+    }
+    addr6->sin6_scope_id = (uint32_t)scope_id;
+  }
+  return sizeof(*addr6);
+}
+
 VALUE UM_connect(VALUE self, VALUE fd, VALUE host, VALUE port) {
   struct um *machine = um_get_machine(self);
 
-  struct sockaddr_in addr;
-  memset(&addr, 0, sizeof(addr));
-  addr.sin_family = AF_INET;
-  addr.sin_addr.s_addr = inet_addr(StringValueCStr(host));
-  addr.sin_port = htons(NUM2INT(port));
+  struct sockaddr_storage addr;
+  socklen_t addrlen = um_inet_sockaddr(host, port, &addr);
 
-  return um_connect(machine, NUM2INT(fd), (struct sockaddr *)&addr, sizeof(addr));
+  return um_connect(machine, NUM2INT(fd), (struct sockaddr *)&addr, addrlen);
 }
 
 /* call-seq:
@@ -860,28 +924,27 @@ VALUE UM_recv_each(VALUE self, VALUE fd, VALUE flags) {
 /* call-seq:
  *   machine.bind(fd, host, port) -> 0
  *
- * Binds the given socket to the given host and port.
+ * Binds the given socket to the given host and port. The host must be an IPv4
+ * or IPv6 address, matching the socket's address family. An IPv6 address may
+ * include a zone index, e.g. "fe80::1%eth0".
  *
  * - https://www.man7.org/linux/man-pages/man2/bind.2.html
  * - https://www.man7.org/linux/man-pages/man3/io_uring_prep_bind.3.html
  *
  * @param fd [Integer] file descriptor
- * @param host [String] hostname or IP address
+ * @param host [String] IPv4 or IPv6 address
  * @param port [Integer] port number
  * @return [0] success
  */
 VALUE UM_bind(VALUE self, VALUE fd, VALUE host, VALUE port) {
-  struct sockaddr_in addr;
-  memset(&addr, 0, sizeof(addr));
-  addr.sin_family = AF_INET;
-  addr.sin_addr.s_addr = inet_addr(StringValueCStr(host));
-  addr.sin_port = htons(NUM2INT(port));
+  struct sockaddr_storage addr;
+  socklen_t addrlen = um_inet_sockaddr(host, port, &addr);
 
 #ifdef HAVE_IO_URING_PREP_BIND
   struct um *machine = um_get_machine(self);
-  return um_bind(machine, NUM2INT(fd), (struct sockaddr *)&addr, sizeof(addr));
+  return um_bind(machine, NUM2INT(fd), (struct sockaddr *)&addr, addrlen);
 #else
-  int res = bind(NUM2INT(fd), (struct sockaddr *)&addr, sizeof(addr));
+  int res = bind(NUM2INT(fd), (struct sockaddr *)&addr, addrlen);
   if (res)
     rb_syserr_fail(errno, strerror(errno));
   return INT2NUM(0);
@@ -1510,6 +1573,7 @@ void Init_UM(void) {
   rb_define_method(cUM, "socket", UM_socket, 4);
   rb_define_method(cUM, "shutdown", UM_shutdown, 2);
   rb_define_method(cUM, "shutdown_async", UM_shutdown_async, 2);
+  rb_define_method(cUM, "cancel_fd_async", UM_cancel_fd_async, 1);
   rb_define_method(cUM, "send_fd", UM_send_fd, 2);
   rb_define_method(cUM, "recv_fd", UM_recv_fd, 1);
 

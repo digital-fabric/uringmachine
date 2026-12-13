@@ -1296,6 +1296,49 @@ class ShutdownAsyncTest < UMBaseTest
     machine.close(c_fd)
     machine.close(s_fd)
   end
+
+  def test_cancel_fd_async
+    c_fd, s_fd = UM.socketpair(UM::AF_UNIX, UM::SOCK_STREAM, 0)
+    f = machine.spin do
+      machine.recv(s_fd, +'', 256, 0)
+    rescue => e
+      e
+    end
+    machine.snooze
+    assert_equal 1, machine.metrics[:ops_pending]
+
+    assert_equal s_fd, machine.cancel_fd_async(s_fd)
+    assert_kind_of Errno::ECANCELED, machine.join(f)
+    assert_equal 0, machine.metrics[:ops_pending]
+
+    # the fd is still usable
+    machine.send(c_fd, 'abc', 3, 0)
+    buf = +''
+    assert_equal 3, machine.recv(s_fd, buf, 256, 0)
+  ensure
+    machine.close(c_fd)
+    machine.close(s_fd)
+  end
+
+  def test_cancel_fd_async_after_completion
+    c_fd, s_fd = UM.socketpair(UM::AF_UNIX, UM::SOCK_STREAM, 0)
+    f = machine.spin { machine.recv(s_fd, +'', 256, 0) }
+    machine.snooze
+    machine.send(c_fd, 'abc', 3, 0)
+    # the recv may already have completed: the fiber is resumed once, with
+    # either the result or ECANCELED
+    machine.cancel_fd_async(s_fd)
+    res = begin
+      machine.join(f)
+    rescue Errno::ECANCELED => e
+      e
+    end
+    assert_includes [3, Errno::ECANCELED], res.is_a?(Exception) ? res.class : res
+    assert_equal 0, machine.metrics[:ops_pending]
+  ensure
+    machine.close(c_fd)
+    machine.close(s_fd)
+  end
 end
 
 class AcceptTest < UMBaseTest
@@ -1616,6 +1659,27 @@ class ConnectTest < UMBaseTest
     assert_raises(Errno::ENETUNREACH) { machine.connect(fd, 'a.b.c.d', @port) }
     assert_equal 0, machine.metrics[:ops_pending]
     assert_equal 256, machine.metrics[:ops_free]
+  end
+
+  def test_connect_ipv6
+    server = TCPServer.new('::1', 0)
+    fd = machine.socket(UM::AF_INET6, UM::SOCK_STREAM, 0, 0)
+    assert_equal 0, machine.connect(fd, '::1', server.addr[1])
+    conn = server.accept
+    assert_equal '::1', conn.remote_address.ip_address
+  ensure
+    conn&.close
+    server&.close
+    machine.close(fd) rescue nil
+  end
+
+  def test_connect_with_bad_ipv6_addr
+    fd = machine.socket(UM::AF_INET6, UM::SOCK_STREAM, 0, 0)
+    assert_raises(ArgumentError) { machine.connect(fd, '::zz', @port) }
+    assert_raises(ArgumentError) { machine.connect(fd, 'fe80::1%nosuchif', @port) }
+    assert_equal 0, machine.metrics[:ops_pending]
+  ensure
+    machine.close(fd) rescue nil
   end
 end
 
@@ -2208,6 +2272,18 @@ class BindTest < UMBaseTest
     res = machine.recv(fd, buf, 8192, 0)
     assert_equal 3, res
     assert_equal 'foo', buf
+  end
+
+  def test_bind_ipv6
+    fd = machine.socket(UM::AF_INET6, UM::SOCK_DGRAM, 0, 0)
+    assert_equal 0, machine.bind(fd, '::1', 0)
+    addr = Socket.for_fd(fd).tap { it.autoclose = false }.local_address
+    assert_equal '::1', addr.ip_address
+
+    assert_raises(ArgumentError) { machine.bind(fd, '::zz', 0) }
+    assert_equal 0, machine.metrics[:ops_pending]
+  ensure
+    machine.close(fd) rescue nil
   end
 
   def test_bind_invalid_args
@@ -3617,6 +3693,56 @@ class TCPHelperMethodsTest < UMBaseTest
   def test_tcp_listen_invalid_args
     assert_raises(TypeError) { machine.tcp_listen('0.0.0.0', :foo) }
     assert_raises(TypeError) { machine.tcp_listen(1234, 5678) }
+    assert_raises(ArgumentError) { machine.tcp_listen('::zz', @port) }
+  end
+
+  # Connects to the given listening socket with a stdlib socket, and returns the
+  # peer address of the accepted connection.
+  def tcp_listen_accept_from(server_fd, host)
+    client = TCPSocket.new(host, @port)
+    fd_s = machine.accept(server_fd)
+    assert_equal 3, machine.send(fd_s, 'foo', 3, 0)
+    assert_equal 'foo', client.read(3)
+    Socket.for_fd(fd_s).tap { it.autoclose = false }.remote_address.ip_address
+  ensure
+    client&.close
+    machine.close(fd_s) rescue nil
+  end
+
+  def test_tcp_listen_ipv6
+    server_fd = machine.tcp_listen('::1', @port)
+    assert_equal '::1', tcp_listen_accept_from(server_fd, '::1')
+  ensure
+    machine.close(server_fd) rescue nil
+  end
+
+  def test_tcp_listen_ipv6_brackets
+    server_fd = machine.tcp_listen('[::1]', @port)
+    assert_equal '::1', tcp_listen_accept_from(server_fd, '::1')
+  ensure
+    machine.close(server_fd) rescue nil
+  end
+
+  def test_tcp_listen_ipv6_any
+    server_fd = machine.tcp_listen('::', @port)
+    assert_equal '::1', tcp_listen_accept_from(server_fd, '::1')
+
+    if File.read('/proc/sys/net/ipv6/bindv6only').to_i == 0
+      # dual-stack socket: IPv4 clients appear as IPv4-mapped addresses
+      assert_equal '::ffff:127.0.0.1', tcp_listen_accept_from(server_fd, '127.0.0.1')
+    end
+  ensure
+    machine.close(server_fd) rescue nil
+  end
+
+  def test_tcp_listen_ipv6_closes_socket_on_error
+    server_fd = machine.tcp_listen('::1', @port)
+    fds_before = Dir.children('/proc/self/fd').size
+    assert_raises(Errno::EADDRINUSE) { machine.tcp_listen('::1', @port) }
+    machine.sleep(0.01) # let the async close complete
+    assert_equal fds_before, Dir.children('/proc/self/fd').size
+  ensure
+    machine.close(server_fd) rescue nil
   end
 
   def test_tcp_connect
@@ -3750,5 +3876,16 @@ class ResolveTest < UMBaseTest
   def test_resolve_ipv4
     ip = machine.resolve('localhost')
     assert_equal ['127.0.0.1'], ip
+  end
+
+  def test_resolve_ipv6
+    ip = machine.resolve('localhost', :AAAA)
+    assert_equal ['::1'], ip
+  end
+
+  def test_resolve_unsupported_type
+    assert_raises(ArgumentError) { machine.resolve('localhost', :MX) }
+    # the resolver still works afterwards
+    assert_equal ['127.0.0.1'], machine.resolve('localhost', :A)
   end
 end
