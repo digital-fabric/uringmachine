@@ -1487,9 +1487,7 @@ class FiberSchedulerMultiTCPTest < UMBaseTest
     server.close
     @machine.await(server_fiber)
   rescue Exception => e
-    p test_run_server: e
-    p e.backtrace
-    exit!
+    @errors << e
   end
 
   def accept_loop(server)
@@ -1501,9 +1499,9 @@ class FiberSchedulerMultiTCPTest < UMBaseTest
   rescue IOError
     # socket closed
   rescue Exception => e
-    p accept_loop: e
-    p e.backtrace
-    exit!
+    @errors << e
+    # pending clients get ECONNRESET instead of waiting forever
+    server.close rescue nil
   end
 
   def conn_loop(conn)
@@ -1538,6 +1536,7 @@ class FiberSchedulerMultiTCPTest < UMBaseTest
 
   def run_fiber_scheduler_multi_tcp
     @msg_count = 0
+    @errors = []
     STDOUT.sync = true
     ios = []
     fibers = []
@@ -1559,12 +1558,13 @@ class FiberSchedulerMultiTCPTest < UMBaseTest
       @raw_scheduler = UM::FiberScheduler.new(@machine)
       @scheduler = MethodCallAuditor.new(@raw_scheduler)
       Fiber.set_scheduler(@scheduler)
-      @port_base = assign_port
+      @port_base = assign_port(C)
       run_fiber_scheduler_multi_tcp
     ensure
       Fiber.set_scheduler(nil)
     end.join
 
+    assert_equal [], @errors
     assert_equal 1000, @msg_count
     assert_equal({
       fiber: 220,

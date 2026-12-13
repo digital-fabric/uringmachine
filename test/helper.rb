@@ -80,11 +80,29 @@ class UMBaseTest < Minitest::Test
     @scheduler.calls.map { it[:sym] }.tally
   end
 
-  def assign_port
+  # Ports used by the test suite are allocated from a random base below the
+  # range the kernel uses for the local port of outgoing connections, so that a
+  # client socket can't take a port a test is about to listen on.
+  PORT_RANGE_HEADROOM = 5000
+
+  def self.ephemeral_port_range_start
+    File.read('/proc/sys/net/ipv4/ip_local_port_range').split.first.to_i
+  rescue SystemCallError
+    32768
+  end
+
+  # Returns a port for the test to use, reserving the given number of
+  # consecutive ports starting with it.
+  def assign_port(count = 1)
     @@port_assign_mutex ||= Mutex.new
     @@port_assign_mutex.synchronize do
-      @@port ||= 1024 + SecureRandom.rand(60000)
-      @@port += 1
+      @@port ||= begin
+        span = UMBaseTest.ephemeral_port_range_start - 1024 - PORT_RANGE_HEADROOM
+        1024 + SecureRandom.rand([span, 1000].max)
+      end
+      port = @@port + 1
+      @@port += count
+      port
     end
   end
 
