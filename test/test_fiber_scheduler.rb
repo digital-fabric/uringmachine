@@ -1408,7 +1408,10 @@ class FiberSchedulerNetHTTPTest < UMBaseTest
     calls = @scheduler.calls.map { it[:sym] }.tally
     assert_equal C, calls[:fiber]
     assert_equal C, calls[:io_close]
-    assert_in_range (C * 2)..(C * 4), calls[:io_wait]
+    # Each request waits at least once for connect and once for reading. How
+    # many more waits occur depends on how the responses arrive over the
+    # network, so there is no upper bound.
+    assert_operator calls[:io_wait], :>=, C * 2
   end
 end
 
