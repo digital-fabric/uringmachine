@@ -56,8 +56,15 @@ if !have_header("openssl/ssl.h")
   raise "Couldn't find OpenSSL headers"
 end
 
+# Check for libcrypto before libssl: mkmf prepends each library to $libs, so
+# this yields "-lssl -lcrypto", the order needed when linking against static
+# OpenSSL archives (e.g. those shipped with precompiled Ruby builds).
+if !have_library("crypto", "CRYPTO_malloc")
+  raise "Couldn't find OpenSSL libcrypto library"
+end
+
 if !have_library("ssl", "SSL_new")
-  raise "Couldn't find OpenSSL library"
+  raise "Couldn't find OpenSSL libssl library"
 end
 
 version_ok = checking_for("OpenSSL version >= 1.1.1") {
