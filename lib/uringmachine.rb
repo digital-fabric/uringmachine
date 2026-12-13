@@ -3,6 +3,7 @@
 require 'um_ext'
 require 'uringmachine/version'
 require 'uringmachine/dns_resolver'
+require 'uringmachine/happy_eyeballs'
 require 'uringmachine/broadcaster'
 
 UM = UringMachine
@@ -266,16 +267,46 @@ class UringMachine
 
   # Creates and connects a TCP socket to the given host and port.
   #
-  # @param host [String] host IP address
+  # The host may be an IPv4 address, an IPv6 address (optionally in brackets,
+  # e.g. "[::1]"), or a hostname. A hostname is resolved to both IPv6 and IPv4
+  # addresses, and connected to using the Happy Eyeballs Version 2 algorithm
+  # (RFC 8305, see UringMachine::HappyEyeballs).
+  #
+  # @param host [String] hostname or IP address
   # @param port [Integer] TCP port
   # @return [Integer] socket fd
   def tcp_connect(host, port)
-    fd = socket(UM::AF_INET, UM::SOCK_STREAM, 0, 0)
-    connect(fd, host, port)
+    host = host[1..-2] if host.is_a?(String) && host.start_with?('[') && host.end_with?(']')
+
+    family = ip_address_family(host)
+    return HappyEyeballs.new(self, host, Integer(port)).connect if !family
+
+    fd = socket(family, UM::SOCK_STREAM, 0, 0)
+    begin
+      connect(fd, host, port)
+    rescue Exception
+      close_async(fd)
+      raise
+    end
     fd
   end
 
   private
+
+  # Returns the address family of the given IP address, or nil if it is not an
+  # IP address.
+  #
+  # @param host [String] host
+  # @return [Integer, nil] address family
+  def ip_address_family(host)
+    raise TypeError, "no implicit conversion of #{host.class} into String" if !host.is_a?(String)
+
+    if Resolv::IPv4::Regex.match?(host)
+      UM::AF_INET
+    elsif Resolv::IPv6::Regex.match?(host.sub(/%[^%]+\z/, ''))
+      UM::AF_INET6
+    end
+  end
 
   # @param block [Proc]
   # @param fiber [Fiber]

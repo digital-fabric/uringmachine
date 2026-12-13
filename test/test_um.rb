@@ -3710,8 +3710,39 @@ class TCPHelperMethodsTest < UMBaseTest
     }
     assert_raises(TypeError) { machine.tcp_connect('127.0.0.1', :foo) }
     assert_raises(TypeError) { machine.tcp_connect(1234, 5678) }
+    assert_raises(TypeError) { machine.tcp_connect('localhost', :foo) }
   ensure
     machine.close(server_fd) if server_fd
+  end
+
+  def tcp_connect_and_check(host, server)
+    fd_c = machine.tcp_connect(host, server.addr[1])
+    fd_s = server.accept
+    fd_s.write('foo')
+
+    buf = +''
+    machine.recv(fd_c, buf, 8192, 0)
+    assert_equal 'foo', buf
+    peer = Socket.for_fd(fd_c).tap { it.autoclose = false }.remote_address
+    peer.ip_address
+  ensure
+    machine.close(fd_c) rescue nil
+    fd_s&.close
+  end
+
+  def test_tcp_connect_ipv6
+    server = TCPServer.new('::1', 0)
+    assert_equal '::1', tcp_connect_and_check('::1', server)
+    assert_equal '::1', tcp_connect_and_check('[::1]', server)
+  ensure
+    server&.close
+  end
+
+  def test_tcp_connect_hostname
+    server = TCPServer.new('127.0.0.1', 0)
+    assert_equal '127.0.0.1', tcp_connect_and_check('localhost', server)
+  ensure
+    server&.close
   end
 end
 
