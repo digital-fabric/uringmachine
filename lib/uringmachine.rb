@@ -254,13 +254,28 @@ class UringMachine
   # Creates, binds and sets up a TCP socket for listening on the given host and
   # port.
   #
+  # This is a low-level method that creates a single socket. The host may be an
+  # IPv4 address or an IPv6 address, optionally in brackets (e.g. "[::1]").
+  # Listening on "::" accepts IPv6 connections and, unless the system disables
+  # it (net.ipv6.bindv6only), IPv4 connections as well, as IPv4-mapped IPv6
+  # addresses. To reliably listen on both address families, use one socket per
+  # family, with IPV6_V6ONLY set on the IPv6 socket (see RFC 4038).
+  #
   # @param host [String] host IP address
   # @param port [Integer] TCP port
   # @return [Integer] socket fd
   def tcp_listen(host, port)
-    fd = socket(UM::AF_INET, UM::SOCK_STREAM, 0, 0)
-    bind(fd, host, port)
-    listen(fd, UM::SOMAXCONN)
+    host = host[1..-2] if host.is_a?(String) && host.start_with?('[') && host.end_with?(']')
+    family = host.is_a?(String) && host.include?(':') ? UM::AF_INET6 : UM::AF_INET
+
+    fd = socket(family, UM::SOCK_STREAM, 0, 0)
+    begin
+      bind(fd, host, port)
+      listen(fd, UM::SOMAXCONN)
+    rescue Exception
+      close_async(fd)
+      raise
+    end
     fd
   end
 
