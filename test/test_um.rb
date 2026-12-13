@@ -2214,7 +2214,12 @@ class BindTest < UMBaseTest
     assert_equal 0, machine.metrics[:ops_pending]
 
     fd = machine.socket(UM::AF_INET, UM::SOCK_DGRAM, 0, 0)
-    assert_raises(Errno::EACCES) { machine.bind(fd, 'foo.bar.baz', 3) }
+    # Binding to a privileged port fails with EACCES only for unprivileged
+    # users, and only if the port is below net.ipv4.ip_unprivileged_port_start
+    # (Lima VMs, for example, set it to 0).
+    if privileged_port?(3)
+      assert_raises(Errno::EACCES) { machine.bind(fd, 'foo.bar.baz', 3) }
+    end
     assert_raises(Errno::EBADF) { machine.bind(-3, '127.0.01', 1234) }
 
     assert_equal 0, machine.metrics[:ops_pending]
@@ -2653,7 +2658,10 @@ class PidfdTest < UMBaseTest
   end
 
   def test_pidfd_open_invalid_pid
-    assert_raises(SystemCallError) { UM.pidfd_open(Process.pid + 1) }
+    # Process.pid + 1 may well be a live process; PIDs above pid_max are never
+    # allocated.
+    invalid_pid = File.read('/proc/sys/kernel/pid_max').to_i + 1
+    assert_raises(Errno::ESRCH) { UM.pidfd_open(invalid_pid) }
   end
 
   def test_pidfd_send_signal
