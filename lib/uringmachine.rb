@@ -160,8 +160,8 @@ class UringMachine
   # Resolves a hostname to an IP address by performing a DNS query.
   #
   # @param hostname [String] hostname
-  # @param type [Symbol] record type
-  # @return [String] IP address
+  # @param type [Symbol] record type (:A or :AAAA)
+  # @return [Array<String>] IP addresses
   def resolve(hostname, type = :A)
     @resolver ||= DNSResolver.new(self)
     @resolver.resolve(hostname, type)
