@@ -3742,7 +3742,13 @@ class FsyncTest < UMBaseTest
   end
 
   def test_fsync_bad_args
-    assert_raises(Errno::EINVAL) { machine.fsync(1) }
+    # fsync fails with EINVAL on a pipe. Don't use stdout here: it may be a
+    # regular file, on which fsync succeeds.
+    r, w = UM.pipe
+    assert_raises(Errno::EINVAL) { machine.fsync(r) }
+  ensure
+    machine.close(r) if r
+    machine.close(w) if w
   end
 end
 
