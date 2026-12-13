@@ -975,6 +975,15 @@ VALUE um_shutdown_async(struct um *machine, int fd, int how) {
   return INT2NUM(fd);
 }
 
+VALUE um_cancel_fd_async(struct um *machine, int fd) {
+  struct um_op *op = um_op_acquire(machine);
+  um_prep_op(machine, op, OP_CANCEL_FD_ASYNC, 1, OP_F_ASYNC);
+  struct io_uring_sqe *sqe = um_get_sqe(machine, op);
+  io_uring_prep_cancel_fd(sqe, fd, IORING_ASYNC_CANCEL_ALL);
+
+  return INT2NUM(fd);
+}
+
 struct send_recv_fd_ctx {
   struct msghdr msgh;
   char iobuf[1];

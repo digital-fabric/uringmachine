@@ -30,6 +30,7 @@ const char * um_op_kind_name(enum um_op_kind kind) {
     case OP_SETSOCKOPT:         return "OP_SETSOCKOPT";
     case OP_SHUTDOWN:           return "OP_SHUTDOWN";
     case OP_SHUTDOWN_ASYNC:     return "OP_SHUTDOWN_ASYNC";
+    case OP_CANCEL_FD_ASYNC:    return "OP_CANCEL_FD_ASYNC";
     case OP_POLL:               return "OP_POLL";
     case OP_WAITID:             return "OP_WAITID";
     case OP_FUTEX_WAIT:         return "OP_FUTEX_WAIT";
